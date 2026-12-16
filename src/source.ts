@@ -1,4 +1,7 @@
 import { CompassCatalog } from "./catalog.js";
+import { loadCodexLayout } from "./codex-layout.js";
+import { loadPluginLayout } from "./layout.js";
+import type { ReadFile } from "./types.js";
 
 const REPOSITORY = "ariobarin/compass";
 const BRANCH = "main";
@@ -8,36 +11,14 @@ const DEFAULT_HEAD_CACHE_TTL_MS = 15_000;
 
 type Fetcher = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
-type PortableManifest = {
-  agents?: {
-    skills?: unknown;
-  };
-};
-
 type RevisionCache = {
   revision: string;
   expiresAt: number;
 };
 
-function selectedSkills(manifestText: string): string[] {
-  const parsed = JSON.parse(manifestText) as PortableManifest;
-  const skills = parsed.agents?.skills;
-  if (!Array.isArray(skills) || skills.some(skill => typeof skill !== "string")) {
-    throw new Error("Compass manifest has no valid agents.skills list");
-  }
-  return skills as string[];
-}
-
 function rawUrl(revision: string, path: string): string {
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
   return `${RAW_ROOT}/${revision}/${encodedPath}`;
-}
-
-async function responseText(response: Response, label: string): Promise<string> {
-  if (!response.ok) {
-    throw new Error(`${label} failed with HTTP ${response.status}`);
-  }
-  return response.text();
 }
 
 export class GitHubCompassSource {
@@ -93,27 +74,21 @@ export class GitHubCompassSource {
   }
 
   private async fetchCatalog(revision: string): Promise<CompassCatalog> {
-    const [profileText, manifestText] = await Promise.all([
-      this.fetchText(revision, "codex/AGENTS.md"),
-      this.fetchText(revision, "manifests/portable-files.json")
-    ]);
-    const skillNames = selectedSkills(manifestText);
-    const skillEntries = await Promise.all(skillNames.map(async name => {
-      if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
-        throw new Error(`Invalid Compass skill name in manifest: ${name}`);
-      }
-      const text = await this.fetchText(revision, `codex/skills/${name}/SKILL.md`);
-      return [name, text] as const;
-    }));
-
-    return new CompassCatalog(revision, profileText, Object.fromEntries(skillEntries));
+    const read: ReadFile = path => this.readFile(revision, path);
+    const sources = await read("sources.json");
+    const content = sources === undefined ? await loadCodexLayout(read) : await loadPluginLayout(sources, read);
+    return new CompassCatalog(revision, content, read);
   }
 
-  private async fetchText(revision: string, path: string): Promise<string> {
+  private async readFile(revision: string, path: string): Promise<string | undefined> {
     const response = await this.fetcher(rawUrl(revision, path), {
       headers: { "user-agent": "compass-mcp" }
     });
-    return responseText(response, `Fetch ${path} at ${revision}`);
+    if (response.status === 404) return undefined;
+    if (!response.ok) {
+      throw new Error(`Fetch ${path} at ${revision} failed with HTTP ${response.status}`);
+    }
+    return response.text();
   }
 }
 

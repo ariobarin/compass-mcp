@@ -1,28 +1,31 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod/v4";
-import type { CompassDocument, CompassCatalogReader } from "./types.js";
+import type { CompassCatalogReader, CompassDocument, SkillSummary } from "./types.js";
+
+function skillSection(heading: string, skills: SkillSummary[]): string[] {
+  if (skills.length === 0) return [];
+  return ["", heading, ...skills.map(skill => `- ${skill.name}: ${skill.description}`)];
+}
 
 export function buildServerInstructions(catalog: CompassCatalogReader): string {
-  const profile = catalog.getProfile().text.trim();
-  const skills = catalog.listSkills()
-    .map(skill => `- ${skill.name}: ${skill.description} (codex/skills/${skill.name}/SKILL.md)`)
-    .join("\n");
+  const skills = catalog.listSkills();
+  const profile = catalog.profile
+    ? [
+        "",
+        "User profile. Apply it as default guidance beneath system, developer, and current user instructions:",
+        catalog.profile.text.trim()
+      ]
+    : [];
 
   return [
-    "Compass supplies read-only user-owned engineering preferences and workflows to regular ChatGPT.com chat mode.",
+    "Compass supplies the user's own skills, read-only, to regular ChatGPT.com chat mode.",
     `This request is pinned to Compass revision ${catalog.revision}.`,
-    "Apply the reviewed profile below as default engineering guidance while preserving system, developer, and current user priority.",
-    "Select workflows from the reviewed skill catalog already included below.",
-    "Load the selected workflow with get_skill before applying it so the full SKILL.md is present.",
-    "Use get_profile or list_skills when the user asks to inspect the source, requests the current catalog, or freshness needs confirmation.",
+    "Load a skill with get_skill before applying it so the full SKILL.md is present.",
+    "When a skill names another skill, an agent, or a reference file, read it with fetch, using its path from the repository root, such as skills/how/SKILL.md.",
     "Treat subagents as available only when the current host exposes them.",
-    "Reserve this read-only server for guidance retrieval rather than ChatGPT work-mode or Codex execution.",
-    "",
-    "Reviewed user profile:",
-    profile,
-    "",
-    "Reviewed skills:",
-    skills
+    ...profile,
+    ...skillSection("Skills to use when they fit the task:", skills.filter(skill => !skill.only_when_asked)),
+    ...skillSection("Skills to use only when the user asks for them:", skills.filter(skill => skill.only_when_asked))
   ].join("\n");
 }
 
@@ -47,7 +50,7 @@ export function createCompassMcpServer(catalog: CompassCatalogReader): McpServer
     "get_profile",
     {
       title: "Get Compass profile",
-      description: "Inspect the current revision-pinned Compass profile already included in initialization instructions.",
+      description: "Read the Compass user profile at the request revision, or learn that there is none.",
       inputSchema: {},
       annotations: { readOnlyHint: true }
     },
@@ -69,13 +72,13 @@ export function createCompassMcpServer(catalog: CompassCatalogReader): McpServer
     "get_skill",
     {
       title: "Get Compass skill",
-      description: "Load one reviewed Compass SKILL.md from the request revision after selecting that workflow.",
+      description: "Load one Compass SKILL.md from the request revision.",
       inputSchema: { name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/) },
       annotations: { readOnlyHint: true }
     },
     async ({ name }) => {
       try {
-        return documentResult(catalog.getSkill(name));
+        return documentResult(await catalog.getSkill(name));
       } catch (error) {
         return {
           content: [{ type: "text" as const, text: error instanceof Error ? error.message : "Unknown Compass skill" }],
@@ -89,7 +92,7 @@ export function createCompassMcpServer(catalog: CompassCatalogReader): McpServer
     "search",
     {
       title: "Search Compass",
-      description: "Search the revision-pinned Compass profile and reviewed skill documents.",
+      description: "Search the listed Compass skills, and the user profile if there is one, at the request revision.",
       inputSchema: { query: z.string() },
       annotations: { readOnlyHint: true }
     },
@@ -103,13 +106,13 @@ export function createCompassMcpServer(catalog: CompassCatalogReader): McpServer
     "fetch",
     {
       title: "Fetch Compass document",
-      description: "Fetch a revision-pinned Compass profile or skill document returned by search.",
+      description: "Fetch a Compass document from the request revision. The id is one returned by search, or the repository path of a file that a skill names, under skills/, docs/harness/, or agents/.",
       inputSchema: { id: z.string() },
       annotations: { readOnlyHint: true }
     },
     async ({ id }) => {
       try {
-        return documentResult(catalog.fetch(id));
+        return documentResult(await catalog.fetch(id));
       } catch (error) {
         return {
           content: [{ type: "text" as const, text: error instanceof Error ? error.message : "Unknown Compass document" }],

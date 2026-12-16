@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { handleCompassRequest } from "../worker/index.js";
+import { checkCompassContent } from "./compass-content.js";
+import { serveLocalCompass } from "./local-compass.js";
+
+if (process.env.COMPASS_DIR) serveLocalCompass(process.env.COMPASS_DIR);
 
 let requestId = 0;
 
@@ -72,14 +76,9 @@ assert.deepEqual(
   ["fetch", "get_profile", "get_skill", "list_skills", "search"]
 );
 
-const profile = await rpc("tools/call", { name: "get_profile", arguments: {} });
-const profileJson = JSON.stringify(profile);
-assert.match(profileJson, new RegExp(`/blob/${health.source_revision}/codex/AGENTS\\.md`));
-assert.doesNotMatch(profileJson, /\/blob\/main\/codex\/AGENTS\.md/);
+const summary = await checkCompassContent(health.source_revision, home, async (name, args) => {
+  const response = await rpc("tools/call", { name, arguments: args });
+  return response.result as { isError?: boolean; structuredContent?: unknown };
+});
 
-const skills = await rpc("tools/call", { name: "list_skills", arguments: {} });
-const skillsJson = JSON.stringify(skills);
-assert.match(skillsJson, /handoff/);
-assert.doesNotMatch(skillsJson, /action-items-to-prs/);
-
-console.log(`compass worker smoke: ok (${health.source_revision})`);
+console.log(`compass worker smoke: ok (${summary}, ${health.source_revision})`);

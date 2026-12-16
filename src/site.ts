@@ -34,7 +34,7 @@ export function renderHome(catalog: CompassCatalog): Response {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Compass is reviewed engineering preferences and workflows for agents.">
+  <meta name="description" content="Compass is a hand-picked set of skills for AI agents.">
   <meta name="theme-color" content="#0d0d0d">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <title>Compass</title>
