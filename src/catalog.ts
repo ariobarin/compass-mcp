@@ -1,4 +1,4 @@
-import type { CompassCatalogReader, CompassDocument, SkillSummary } from "./types.js";
+import type { CompassCatalogReader, CompassContent, CompassDocument, ReadFile, SkillSummary } from "./types.js";
 
 const REPOSITORY_URL = "https://github.com/ariobarin/compass";
 
@@ -21,63 +21,97 @@ function frontmatterValue(text: string, key: string): string | undefined {
   return match ? unquote(match[1]) : undefined;
 }
 
+/** Files that skills may point to. Anything else in the repository stays out of reach. */
+function isReadablePath(path: string): boolean {
+  return /^(?:skills|docs\/harness|agents)\//.test(path)
+    && path.split("/").every(segment => segment !== "" && segment !== "." && segment !== "..");
+}
+
 export class CompassCatalog implements CompassCatalogReader {
   readonly revision: string;
-  private readonly profile: CompassDocument;
+  readonly profile: CompassDocument | undefined;
+  private readonly read: ReadFile;
   private readonly skills: SkillSummary[];
-  private readonly documents: Map<string, CompassDocument>;
+  private readonly documents = new Map<string, CompassDocument>();
 
-  constructor(revision: string, profileText: string, skillTexts: Record<string, string>) {
+  constructor(revision: string, content: CompassContent, read: ReadFile) {
     this.revision = revision;
-    this.profile = {
+    this.read = read;
+    this.profile = content.profile && {
       id: "profile",
       title: "Compass user profile",
-      text: profileText,
-      url: `${REPOSITORY_URL}/blob/${revision}/codex/AGENTS.md`,
-      metadata: { kind: "profile", source: "codex/AGENTS.md", revision }
+      text: content.profile.text,
+      url: this.fileUrl(content.profile.path),
+      metadata: { kind: "profile", source: content.profile.path, revision }
     };
 
-    this.documents = new Map<string, CompassDocument>();
-    this.skills = Object.entries(skillTexts)
-      .map(([directoryName, text]) => {
-        const name = frontmatterValue(text, "name") ?? directoryName;
+    this.skills = content.skills
+      .map(({ path, text }) => {
+        const name = frontmatterValue(text, "name") ?? path.split("/").slice(-2)[0];
         const description = frontmatterValue(text, "description") ?? "";
-        const url = `${REPOSITORY_URL}/blob/${revision}/codex/skills/${encodeURIComponent(directoryName)}/SKILL.md`;
+        const url = this.fileUrl(path);
         this.documents.set(name, {
           id: `skill:${name}`,
           title: name,
           text,
           url,
-          metadata: { kind: "skill", name, description, revision }
+          metadata: { kind: "skill", name, description, path, revision }
         });
-        return { name, description, url };
+        const only_when_asked = frontmatterValue(text, "disable-model-invocation") === "true";
+        return { name, description, only_when_asked, url };
       })
       .sort((left, right) => left.name.localeCompare(right.name));
   }
 
+  private fileUrl(path: string): string {
+    return `${REPOSITORY_URL}/blob/${this.revision}/${path.split("/").map(encodeURIComponent).join("/")}`;
+  }
+
   getProfile(): CompassDocument {
-    return this.profile;
+    return this.profile ?? {
+      id: "profile",
+      title: "Compass user profile",
+      text: "Compass has no user profile at this revision. There are no preferences to apply.",
+      url: `${REPOSITORY_URL}/tree/${this.revision}`,
+      metadata: { kind: "profile", revision: this.revision }
+    };
   }
 
   listSkills(): SkillSummary[] {
     return this.skills;
   }
 
-  getSkill(name: string): CompassDocument {
-    const document = this.documents.get(name);
+  /** Also finds helper skills, which are not on the list but are named by skills that are. */
+  async getSkill(name: string): Promise<CompassDocument> {
+    const document = this.documents.get(name) ?? await this.readDocument(`skills/${name}/SKILL.md`);
     if (!document) throw new Error(`Unknown Compass skill: ${name}`);
     return document;
   }
 
-  fetch(id: string): CompassDocument {
+  async fetch(id: string): Promise<CompassDocument> {
     if (id === "profile") return this.getProfile();
     if (id.startsWith("skill:")) return this.getSkill(id.slice("skill:".length));
-    throw new Error(`Unknown Compass document: ${id}`);
+    const document = await this.readDocument(id);
+    if (!document) throw new Error(`Unknown Compass document: ${id}`);
+    return document;
+  }
+
+  private async readDocument(path: string): Promise<CompassDocument | undefined> {
+    if (!isReadablePath(path)) return undefined;
+    const text = await this.read(path);
+    if (text === undefined) return undefined;
+    return {
+      id: path,
+      title: path,
+      text,
+      url: this.fileUrl(path),
+      metadata: { kind: "file", path, revision: this.revision }
+    };
   }
 
   search(query: string): CompassDocument[] {
     const normalized = query.trim().toLowerCase();
-    const documents = [this.profile, ...this.skills.map(skill => this.getSkill(skill.name))];
+    const documents = [...(this.profile ? [this.profile] : []), ...this.documents.values()];
     if (!normalized) return documents;
     const terms = normalized.split(/\s+/).filter(Boolean);
     return documents
